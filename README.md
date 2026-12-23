@@ -6,8 +6,8 @@ Lightweight Hindi audiobook pipeline where **heavy CPU TTS runs on GitHub Action
 
 - **Frontend / API (`app.py`)** — Tiny Flask app for Render Free (no PyTorch, no ONNX, no Colab CLI, no buffering full MP3s in RAM).
 - **Worker (`.github/workflows/tts-worker.yml` + `scripts/gha_worker.py`)** — Runs on GitHub Actions:
-  - Scrapes `wtr-lab.com`, `freewebnovel.com`, or `novellunar.com` (via `curl_cffi` + optional `WEBSHARE_PROXY_URL` secret), **or** reads input text straight from Backblaze B2.
-  - Translates to Hindi via `translate-pa.googleapis.com` (Chrome PA) with legacy fallback.
+  - Scrapes `wtr-lab.com`, `freewebnovel.com`, or `novellunar.com` (via `curl_cffi` + rotating `WEBSHARE_API_KEYS` / `PROXY_URLS` secrets), **or** reads input text straight from Backblaze B2.
+  - Translates to Hindi via `translate-pa.googleapis.com` (Chrome PA) → Brave Translate → Legacy `gtx` fallback (with proxy rotation).
   - Synthesizes Hindi audio via `indic_tiny` (ONNX, default), `piper` (fastest CPU), `edge` (`edge-tts`), `google`, or `espeak`.
   - Uses smart paragraph packing + `actions/cache@v4` for models.
   - Streams finished `.mp3`, `.txt`, and `result.json` straight to **Backblaze B2**.
@@ -26,6 +26,8 @@ Store these in **Repo → Settings → Secrets and variables → Actions** (neve
 - `B2_ENDPOINT` (e.g. `s3.us-east-005.backblazeb2.com`)
 - `B2_REGION` (e.g. `us-east-005`)
 - `CALLBACK_SECRET`
+- `WEBSHARE_API_KEYS` *(optional — comma-separated or `email:key`, auto-resolves rotating + static proxies for scraping & translation)*
+- `PROXY_URLS` *(optional)*
 - `WEBSHARE_PROXY_URL` *(optional)*
 
 > **Security Note:** If you initially tested with a Backblaze **Master Application Key** or broad GitHub token, **rotate them** and switch to a bucket-scoped B2 Application Key and a repo-scoped Fine-grained GitHub PAT (`Contents: Read/Write` + `Actions: Read/Write`).

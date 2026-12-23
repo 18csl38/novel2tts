@@ -116,6 +116,8 @@ jobs:
           B2_ENDPOINT: ${{ secrets.B2_ENDPOINT }}
           B2_REGION: ${{ secrets.B2_REGION }}
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
+          WEBSHARE_API_KEYS: ${{ secrets.WEBSHARE_API_KEYS }}
+          PROXY_URLS: ${{ secrets.PROXY_URLS }}
           WEBSHARE_PROXY_URL: ${{ secrets.WEBSHARE_PROXY_URL }}
           TTS_CACHE_DIR: /tmp/novel2tts_models
           JOB_ID: ${{ github.event.client_payload.job_id || inputs.job_id }}

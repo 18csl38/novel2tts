@@ -42,12 +42,146 @@ if str(ROOT) not in sys.path:
 from b2_s3 import B2S3Client
 
 CHROME_PA_URL = "https://translate-pa.googleapis.com/v1/translateHtml"
+BRAVE_URL = "https://translate.brave.com/translate_a/t"
 DEFAULT_CHROME_API_KEY = "AIzaSyATBXajvzQLTDHEQbcpq0Ihe0vWDHmO520"
+DEFAULT_BRAVE_KEY = "qztbjzBqJueQZLFkwTTJrieu8Vw3789u"
+DEFAULT_BRAVE_LOGLD = "vTE_20220615"
 CHROME_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 WTR_AES_KEY = b"IJAFUUxjM25hyzL2AZrn0wl7cESED6Ru"[:32]
+
+_PROXY_POOL_CACHE: Optional[List[Optional[str]]] = None
+
+
+def mask_proxy(p: Optional[str]) -> str:
+    if not p:
+        return "direct"
+    return re.sub(r"//[^@/]+@", "//***@", p)
+
+
+def _parse_api_keys(raw: str) -> List[str]:
+    keys: List[str] = []
+    for tok in re.split(r"[\n,\s]+", (raw or "").strip()):
+        t = tok.strip().strip("\"'")
+        if not t or t.startswith("#"):
+            continue
+        for sep in ("|", ":"):
+            if sep in t:
+                left, right = t.split(sep, 1)
+                if "@" in left and right.strip():
+                    t = right.strip()
+                    break
+        if t and t not in keys:
+            keys.append(t)
+    return keys
+
+
+def _parse_proxy_urls(raw: str) -> List[str]:
+    out: List[str] = []
+    for tok in re.split(r"[\n,\s]+", (raw or "").strip()):
+        t = tok.strip().strip("\"'").rstrip("/")
+        if not t or t.startswith("#"):
+            continue
+        if not t.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+            if "@" in t:
+                t = "http://" + t
+            else:
+                parts = t.split(":", 3)
+                if len(parts) == 4 and parts[1].isdigit():
+                    host, port, user, pwd = parts
+                    t = f"http://{user}:{pwd}@{host}:{port}"
+                elif len(parts) == 2 and parts[1].isdigit():
+                    t = f"http://{t}"
+                else:
+                    continue
+        if t not in out:
+            out.append(t)
+    return out
+
+
+def get_proxy_pool(force_refresh: bool = False) -> List[Optional[str]]:
+    """Build proxy pool from WEBSHARE_API_KEYS, PROXY_URLS, WEBSHARE_PROXY_URL (+ direct fallback)."""
+    global _PROXY_POOL_CACHE
+    if _PROXY_POOL_CACHE is not None and not force_refresh:
+        return _PROXY_POOL_CACHE
+
+    static_list: List[str] = []
+    rotating_list: List[str] = []
+
+    def _add(url: str, rotating: bool = False) -> None:
+        if not url:
+            return
+        if rotating or "-rotate" in url.lower() or "p.webshare.io" in url.lower():
+            if url not in rotating_list:
+                rotating_list.append(url)
+        else:
+            if url not in static_list:
+                static_list.append(url)
+
+    for p in _parse_proxy_urls(os.environ.get("PROXY_URLS", "")):
+        _add(p)
+    for p in _parse_proxy_urls(os.environ.get("WEBSHARE_PROXY_URL", "")):
+        _add(p)
+
+    api_keys = _parse_api_keys(os.environ.get("WEBSHARE_API_KEYS", ""))
+    if api_keys:
+        resolved_accts = 0
+        for key in api_keys:
+            hdrs = {"Authorization": f"Token {key}"}
+            try:
+                cr_cfg = requests.get("https://proxy.webshare.io/api/v2/proxy/config/", headers=hdrs, timeout=10)
+                if cr_cfg.status_code == 200:
+                    cd = cr_cfg.json() or {}
+                    u, p = cd.get("username"), cd.get("password")
+                    if u and p:
+                        _add(f"http://{u}-rotate:{p}@p.webshare.io:80", rotating=True)
+                lr = requests.get(
+                    "https://proxy.webshare.io/api/v2/proxy/list/?mode=direct&page=1&page_size=25",
+                    headers=hdrs,
+                    timeout=10,
+                )
+                if lr.status_code == 200:
+                    for item in (lr.json() or {}).get("results") or []:
+                        if item.get("valid", True) and item.get("proxy_address") and item.get("port"):
+                            u, p = item.get("username") or "", item.get("password") or ""
+                            auth = f"{u}:{p}@" if u else ""
+                            _add(f"http://{auth}{item['proxy_address']}:{item['port']}", rotating=False)
+                    resolved_accts += 1
+            except Exception as exc:
+                log(f"Webshare API resolve warning: {type(exc).__name__}")
+        log(f"Webshare resolved {resolved_accts}/{len(api_keys)} key(s) -> {len(static_list)} static, {len(rotating_list)} rotating proxies")
+
+    pool: List[Optional[str]] = list(static_list) + list(rotating_list) + [None]
+    _PROXY_POOL_CACHE = pool
+    return pool
+
+
+def _compute_tk(text: str, tkk: str = "0") -> str:
+    def _rl(a: int, b: str) -> int:
+        for c in range(0, len(b) - 2, 3):
+            ch = b[c + 2]
+            d = ord(ch) - 87 if ch >= "a" else int(ch)
+            d = (a & 0xFFFFFFFF) >> d if b[c + 1] == "+" else (a << d) & 0xFFFFFFFF
+            a = (a + d) & 0xFFFFFFFF if b[c] == "+" else a ^ d
+        return a
+
+    parts = tkk.split(".")
+    b = int(parts[0]) if parts and parts[0].lstrip("-").isdigit() else 0
+    b2 = int(parts[1]) if len(parts) > 1 and parts[1].lstrip("-").isdigit() else 0
+    a = b
+    for byte in text.encode("utf-8"):
+        a += byte
+        a = _rl(a, "+-a^+6")
+    a = _rl(a, "+-3^+b+-f")
+    a ^= b2
+    if a >= 0x80000000:
+        a = -((~a & 0xFFFFFFFF) + 1)
+    if a < 0:
+        a = (a & 2147483647) + 2147483648
+    c = int(a % 1_000_000)
+    return f"{c}.{c ^ b}"
 
 EDGE_VOICES = {"madhur": "hi-IN-MadhurNeural", "swara": "hi-IN-SwaraNeural"}
 PIPER_MODELS = {
@@ -118,9 +252,48 @@ def scrape_novel_chapters(
         url = "https://" + url
     u = urllib.parse.urlparse(url)
     host = u.netloc.lower()
-    proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
-    sess = cr.Session(impersonate="chrome")
+    pool = ([proxy_url] if proxy_url else []) + [p for p in get_proxy_pool() if p != proxy_url]
+    if not pool:
+        pool = [None]
+    sessions: Dict[Optional[str], Any] = {}
+    gated: set[Optional[str]] = set()
+    px_cursor = 0
     parts: List[str] = []
+
+    def _get_sess(px: Optional[str]):
+        s = sessions.get(px)
+        if s is None:
+            s = cr.Session(impersonate="chrome")
+            sessions[px] = s
+        return s
+
+    def _try_proxies(fetch_fn, label: str) -> str:
+        nonlocal px_cursor
+        avail = [p for p in pool if p not in gated]
+        if not avail:
+            raise RuntimeError(f"{label}: all proxies/direct hit Cloudflare or blocks.")
+        last_err = "unknown"
+        for _ in range(min(len(avail), 10)):
+            avail_now = [p for p in pool if p not in gated]
+            if not avail_now:
+                break
+            px = avail_now[px_cursor % len(avail_now)]
+            px_cursor += 1
+            try:
+                res, is_gate, err = fetch_fn(px)
+                if res is not None:
+                    log(f"{label} OK via {mask_proxy(px)} ({len(res)} chars)")
+                    return res
+                last_err = err or "failed"
+                if is_gate:
+                    gated.add(px)
+                    log(f"{label} gated on {mask_proxy(px)} ({last_err}); rotating...")
+                else:
+                    log(f"{label} failed on {mask_proxy(px)} ({last_err}); trying next...")
+            except Exception as exc:
+                last_err = f"{type(exc).__name__}: {str(exc)[:140]}"
+                log(f"{label} error on {mask_proxy(px)} ({last_err}); trying next...")
+        raise RuntimeError(f"{label} failed after rotating proxies: {last_err}")
 
     if "wtr-lab.com" in host:
         m = re.search(r"/(?:([a-z]{2})/)?novel/(\d+)/([^/?#]+)", u.path, re.I)
@@ -131,102 +304,167 @@ def scrape_novel_chapters(
         slug = m.group(3)
         base = f"https://{u.netloc}/{lang}/novel/{raw_id}/{slug}"
         for ch_no in range(ch_from, ch_to + 1):
-            log(f"Scraping WTR-Lab chapter {ch_no} ({wtr_service})...")
             ref = f"{base}/chapter-{ch_no}?service={wtr_service}"
-            rm = sess.post(
-                "https://wtr-lab.com/api/reader/get",
-                json={"translate": wtr_service, "language": lang, "raw_id": raw_id, "chapter_no": ch_no, "retry": False, "force_retry": False},
-                proxies=proxies,
-                headers={"Content-Type": "application/json", "Origin": "https://wtr-lab.com", "Referer": ref},
-                timeout=30,
-            )
-            rm.raise_for_status()
-            meta = rm.json()
-            if not meta.get("success") or not meta.get("content_url"):
-                raise RuntimeError(f"WTR ch {ch_no} failed: {meta.get('code') or meta.get('error') or 'no content_url'}")
-            cu = meta["content_url"]
-            full_cu = cu if cu.startswith("http") else f"https://wtr-lab.com{cu}"
-            rc = sess.get(full_cu, proxies=proxies, headers={"Referer": ref}, timeout=30)
-            rc.raise_for_status()
-            dec = _wtr_decrypt((((rc.json().get("data") or {}).get("data") or {}).get("body")))
-            if isinstance(dec, list):
-                lines = [clean_line(html_lib.unescape(re.sub(r"<[^>]+>", "", str(x)))) for x in dec]
-                body = "\n\n".join(x for x in lines if x)
-            else:
-                body = clean_line(str(dec))
-            title = clean_line((meta.get("chapter") or {}).get("title") or "")
-            parts.append(f"{title}\n\n{body}" if title and not body.lower().startswith(title.lower()) else body)
+
+            def _fetch_wtr(px: Optional[str]):
+                s = _get_sess(px)
+                pd = {"http": px, "https": px} if px else None
+                rm = s.post(
+                    "https://wtr-lab.com/api/reader/get",
+                    json={"translate": wtr_service, "language": lang, "raw_id": raw_id, "chapter_no": ch_no, "retry": False, "force_retry": False},
+                    proxies=pd,
+                    headers={"Content-Type": "application/json", "Origin": "https://wtr-lab.com", "Referer": ref},
+                    timeout=25,
+                )
+                if not rm.ok:
+                    return None, rm.status_code in (403, 429), f"HTTP {rm.status_code}"
+                meta = rm.json()
+                if not meta.get("success"):
+                    if meta.get("requireTurnstile"):
+                        return None, True, "requireTurnstile"
+                    return None, False, str(meta.get("code") or meta.get("error") or "reader/get failed")
+                cu = meta.get("content_url")
+                if not cu:
+                    return None, False, "no content_url"
+                full_cu = cu if cu.startswith("http") else f"https://wtr-lab.com{cu}"
+                rc = s.get(full_cu, proxies=pd, headers={"Referer": ref}, timeout=25)
+                if not rc.ok:
+                    return None, rc.status_code in (403, 429), f"content HTTP {rc.status_code}"
+                dec = _wtr_decrypt((((rc.json().get("data") or {}).get("data") or {}).get("body")))
+                if isinstance(dec, list):
+                    lines = [clean_line(html_lib.unescape(re.sub(r"<[^>]+>", "", str(x)))) for x in dec]
+                    body = "\n\n".join(x for x in lines if x)
+                else:
+                    body = clean_line(str(dec))
+                if not body:
+                    return None, False, "empty body"
+                title = clean_line((meta.get("chapter") or {}).get("title") or "")
+                return (f"{title}\n\n{body}" if title and not body.lower().startswith(title.lower()) else body), False, ""
+
+            parts.append(_try_proxies(_fetch_wtr, f"WTR ch {ch_no}"))
     elif "freewebnovel.com" in host:
         m = re.search(r"/novel/([^/?#]+?)(?:/chapter[-_/]?(\d+))?/?$", u.path, re.I)
         if not m:
             raise ValueError(f"Invalid FreeWebNovel URL: {url}")
         base = f"https://{u.netloc}/novel/{m.group(1)}"
         for ch_no in range(ch_from, ch_to + 1):
-            log(f"Scraping FreeWebNovel chapter {ch_no}...")
-            r = sess.get(f"{base}/chapter-{ch_no}", proxies=proxies, timeout=30)
-            r.raise_for_status()
-            soup = BeautifulSoup(r.text, "html.parser")
-            art = soup.find(id="article")
-            if not art:
-                raise RuntimeError(f"FreeWebNovel ch {ch_no}: #article missing (possibly Cloudflare challenge).")
-            ps = [p for p in art.find_all("p", recursive=False)] or art.find_all("p")
-            paras = [clean_line(p.get_text()) for p in ps if clean_line(p.get_text())]
-            ti = soup.select_one(".top .chapter, span.chapter")
-            head = clean_line(ti.get_text()) if ti else f"Chapter {ch_no}"
-            parts.append(head + "\n\n" + "\n\n".join(paras))
+            def _fetch_fwn(px: Optional[str]):
+                s = _get_sess(px)
+                pd = {"http": px, "https": px} if px else None
+                r = s.get(f"{base}/chapter-{ch_no}", proxies=pd, timeout=25)
+                if not r.ok:
+                    return None, r.status_code in (403, 429), f"HTTP {r.status_code}"
+                soup = BeautifulSoup(r.text, "html.parser")
+                art = soup.find(id="article")
+                if not art:
+                    gate = ("Just a moment" in r.text or "cf-turnstile" in r.text)
+                    return None, gate, "Cloudflare gate" if gate else "#article missing"
+                ps = [p for p in art.find_all("p", recursive=False)] or art.find_all("p")
+                paras = [clean_line(p.get_text()) for p in ps if clean_line(p.get_text())]
+                ti = soup.select_one(".top .chapter, span.chapter")
+                head = clean_line(ti.get_text()) if ti else f"Chapter {ch_no}"
+                return head + "\n\n" + "\n\n".join(paras), False, ""
+
+            parts.append(_try_proxies(_fetch_fwn, f"FWN ch {ch_no}"))
     elif "novellunar.com" in host:
         m = re.search(r"/novel/([^/?#]+?)(?:/chapter[-_/]?(\d+))?/?$", u.path, re.I)
         if not m:
             raise ValueError(f"Invalid Novellunar URL: {url}")
         base = f"https://{u.netloc}/novel/{m.group(1)}"
         for ch_no in range(ch_from, ch_to + 1):
-            log(f"Scraping Novellunar chapter {ch_no}...")
-            r = sess.get(f"{base}/chapter/{ch_no}", proxies=proxies, timeout=30)
-            if r.status_code == 403 or "Just a moment" in r.text:
-                raise RuntimeError(f"Novellunar ch {ch_no} blocked by Cloudflare on runner IP (paste text or bookmarklet instead).")
-            r.raise_for_status()
-            soup = BeautifulSoup(r.text, "html.parser")
-            nl = soup.select_one('article [style*="pre-wrap"]') or soup.select_one("article")
-            if not nl:
-                raise RuntimeError(f"Novellunar ch {ch_no}: <article> missing.")
-            lines = [clean_line(x) for x in re.split(r"\r?\n", nl.get_text()) if clean_line(x)]
-            h1 = soup.select_one("h1.font-semibold")
-            nt = clean_line(h1.get_text()) if h1 else ""
-            if nt and lines and not lines[0].lower().startswith(nt.lower()) and not re.match(r"^chapter\b", lines[0], re.I):
-                lines.insert(0, nt)
-            parts.append("\n\n".join(lines))
+            def _fetch_nl(px: Optional[str]):
+                s = _get_sess(px)
+                pd = {"http": px, "https": px} if px else None
+                r = s.get(f"{base}/chapter/{ch_no}", proxies=pd, timeout=25)
+                if r.status_code == 403 or "Just a moment" in r.text:
+                    return None, True, f"Cloudflare HTTP {r.status_code}"
+                if not r.ok:
+                    return None, r.status_code == 429, f"HTTP {r.status_code}"
+                soup = BeautifulSoup(r.text, "html.parser")
+                nl = soup.select_one('article [style*="pre-wrap"]') or soup.select_one("article")
+                if not nl:
+                    return None, False, "<article> missing"
+                lines = [clean_line(x) for x in re.split(r"\r?\n", nl.get_text()) if clean_line(x)]
+                h1 = soup.select_one("h1.font-semibold")
+                nt = clean_line(h1.get_text()) if h1 else ""
+                if nt and lines and not lines[0].lower().startswith(nt.lower()) and not re.match(r"^chapter\b", lines[0], re.I):
+                    lines.insert(0, nt)
+                return "\n\n".join(lines), False, ""
+
+            parts.append(_try_proxies(_fetch_nl, f"Novellunar ch {ch_no}"))
     else:
         raise ValueError(f"Unsupported novel host: {host}")
 
     return "\n\n".join(p for p in parts if p.strip())
 
 
-# ── Fast Translation (Chrome PA -> Legacy gtx fallback) ──────────────────────
+# ── Fast 3-Tier Translation (Chrome PA -> Brave -> Legacy gtx) with Proxy Rotation ──
 
 def _translate_batch_pa(items: List[str], src: str, tgt: str) -> List[str]:
     from curl_cffi import requests as cr
 
     escaped = [html_lib.escape(p, quote=True) for p in items]
     body = json.dumps([[escaped, src, tgt], "te_lib", None, 1], ensure_ascii=False).encode("utf-8")
-    r = cr.post(
-        CHROME_PA_URL,
-        data=body,
-        impersonate="chrome",
-        headers={
-            "Content-Type": "application/json+protobuf",
-            "X-goog-api-key": os.environ.get("GOOGLE_PA_API_KEY", DEFAULT_CHROME_API_KEY),
-            "User-Agent": CHROME_UA,
-            "Origin": "null",
-        },
-        timeout=25,
-    )
-    r.raise_for_status()
-    data = r.json()
-    raw = data[0] if data and isinstance(data[0], list) else []
-    out = [html_lib.unescape(str(x)) for x in raw]
-    if len(out) != len(items):
-        raise RuntimeError(f"PA length mismatch {len(out)} != {len(items)}")
-    return out
+    headers = {
+        "Content-Type": "application/json+protobuf",
+        "X-goog-api-key": os.environ.get("GOOGLE_PA_API_KEY", DEFAULT_CHROME_API_KEY),
+        "User-Agent": CHROME_UA,
+        "Origin": "null",
+    }
+    last_err = "PA failed"
+    pool = get_proxy_pool()
+    for px in pool[:6]:
+        pd = {"http": px, "https": px} if px else None
+        try:
+            r = cr.post(CHROME_PA_URL, data=body, proxies=pd, impersonate="chrome", headers=headers, timeout=20)
+            if r.status_code == 200:
+                data = r.json()
+                raw = data[0] if data and isinstance(data[0], list) else []
+                out = [html_lib.unescape(str(x)) for x in raw]
+                if len(out) == len(items):
+                    return out
+                last_err = f"PA length mismatch {len(out)} != {len(items)}"
+            else:
+                last_err = f"PA HTTP {r.status_code} via {mask_proxy(px)}"
+        except Exception as exc:
+            last_err = f"PA {type(exc).__name__} via {mask_proxy(px)}"
+    raise RuntimeError(last_err)
+
+
+def _translate_batch_brave(items: List[str], src: str, tgt: str, tc: int = 1) -> List[str]:
+    from curl_cffi import requests as cr
+
+    params = {
+        "anno": "3", "client": "te_lib", "format": "html", "v": "1.0",
+        "key": os.environ.get("BRAVE_TRANSLATE_KEY", DEFAULT_BRAVE_KEY),
+        "logld": os.environ.get("BRAVE_TRANSLATE_LOGLD", DEFAULT_BRAVE_LOGLD),
+        "sl": src, "tl": tgt, "tc": str(tc), "sr": "1",
+        "tk": _compute_tk("".join(items), "0"), "mode": "1",
+    }
+    encoded = urllib.parse.urlencode([("q", f"\n{html_lib.escape(p, quote=True)}") for p in items])
+    headers = {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent": CHROME_UA, "Origin": "null", "Sec-GPC": "1",
+    }
+    last_err = "Brave failed"
+    # Direct first, then proxies
+    pool = [None] + [p for p in get_proxy_pool() if p][:4]
+    for px in pool:
+        pd = {"http": px, "https": px} if px else None
+        try:
+            r = cr.post(BRAVE_URL, params=params, data=encoded, proxies=pd, impersonate="chrome", headers=headers, timeout=25)
+            if r.status_code == 200:
+                parsed = r.json()
+                if isinstance(parsed, list):
+                    out = [html_lib.unescape(str(it[0] if isinstance(it, list) and it else it)).strip() for it in parsed]
+                    if len(out) == len(items):
+                        return out
+                    last_err = f"Brave length mismatch {len(out)} != {len(items)}"
+            else:
+                last_err = f"Brave HTTP {r.status_code} via {mask_proxy(px)}"
+        except Exception as exc:
+            last_err = f"Brave {type(exc).__name__} via {mask_proxy(px)}"
+    raise RuntimeError(last_err)
 
 
 def _translate_legacy(text: str, src: str, tgt: str) -> str:
@@ -234,9 +472,17 @@ def _translate_legacy(text: str, src: str, tgt: str) -> str:
     url = "https://translate.googleapis.com/translate_a/single?" + urllib.parse.urlencode({
         "client": "gtx", "sl": sl, "tl": tgt, "dt": "t", "q": text
     })
-    r = requests.get(url, headers={"User-Agent": CHROME_UA}, timeout=25)
-    r.raise_for_status()
-    return "".join(str(seg[0]) for seg in (r.json()[0] or []) if seg and seg[0])
+    last_err = "gtx failed"
+    for px in get_proxy_pool()[:5]:
+        pd = {"http": px, "https": px} if px else None
+        try:
+            r = requests.get(url, proxies=pd, headers={"User-Agent": CHROME_UA}, timeout=20)
+            if r.status_code == 200:
+                return "".join(str(seg[0]) for seg in (r.json()[0] or []) if seg and seg[0])
+            last_err = f"gtx HTTP {r.status_code} via {mask_proxy(px)}"
+        except Exception as exc:
+            last_err = f"gtx {type(exc).__name__} via {mask_proxy(px)}"
+    raise RuntimeError(last_err)
 
 
 def translate_to_hindi(text: str, src_lang: str = "auto") -> str:
@@ -261,17 +507,22 @@ def translate_to_hindi(text: str, src_lang: str = "auto") -> str:
         batches.append(cur)
 
     t0 = time.perf_counter()
-    log(f"Translating {len(batches)} batch(es) ({len(text)} chars, {eff}->hi)...")
+    log(f"Translating {len(batches)} batch(es) ({len(text)} chars, {eff}->hi) via Chrome PA -> Brave -> gtx...")
 
-    def _do_batch(b: List[str]) -> List[str]:
+    def _do_batch(idx_b: Tuple[int, List[str]]) -> List[str]:
+        idx, b = idx_b
         try:
             return _translate_batch_pa(b, eff, "hi")
-        except Exception as exc:
-            log(f"Chrome PA batch fallback to legacy gtx: {exc}")
-            return [_translate_legacy(x, eff, "hi") for x in b]
+        except Exception as e1:
+            log(f"Batch {idx + 1} Chrome PA failed ({e1}); trying Brave...")
+        try:
+            return _translate_batch_brave(b, eff, "hi", tc=idx + 1)
+        except Exception as e2:
+            log(f"Batch {idx + 1} Brave failed ({e2}); falling back to legacy gtx...")
+        return [_translate_legacy(x, eff, "hi") for x in b]
 
     with ThreadPoolExecutor(max_workers=min(6, len(batches))) as ex:
-        res_batches = list(ex.map(_do_batch, batches))
+        res_batches = list(ex.map(_do_batch, list(enumerate(batches))))
     flat = [x for b in res_batches for x in b]
     it = iter(flat)
     rebuilt = [next(it) if ln else "" for ln in lines]

@@ -1,0 +1,12 @@
+.env
+*.env
+data/
+__pycache__/
+*.py[cod]
+*.log
+*.mp3
+*.wav
+*.tmp
+.DS_Store
+github_token.txt
+*token*.txt

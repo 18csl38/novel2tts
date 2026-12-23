@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: novel2tts
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn -w 1 -k gthread --threads 4 --timeout 120 --graceful-timeout 30 -b 0.0.0.0:$PORT app:app
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: B2_KEY_ID
+        sync: false
+      - key: B2_APP_KEY
+        sync: false
+      - key: B2_BUCKET
+        sync: false
+      - key: B2_ENDPOINT
+        value: "s3.us-east-005.backblazeb2.com"
+      - key: B2_REGION
+        value: "us-east-005"
+      - key: GITHUB_OWNER
+        sync: false
+      - key: GITHUB_REPO
+        value: "novel2tts"
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: CALLBACK_SECRET
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: WEBSHARE_PROXY_URL
+        sync: false

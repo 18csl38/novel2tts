@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>novel2tts — GitHub Actions Hindi TTS Studio</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --border: #334155;
+    --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8;
+    --ok: #22c55e; --err: #ef4444; --warn: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.45; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 20px 16px 60px; }
+  h1 { margin: 0 0 4px; font-size: 1.45rem; }
+  .sub { color: var(--muted); font-size: 0.9rem; margin-bottom: 18px; }
+  .badges { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+  .badge { font-size: 0.78rem; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); }
+  .badge.ok { border-color: var(--ok); color: #86efac; }
+  .badge.err { border-color: var(--err); color: #fca5a5; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+  .tab { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--text); cursor: pointer; }
+  .tab.active { background: var(--accent); color: #0f172a; border-color: var(--accent); font-weight: 600; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  label { font-size: 0.85rem; color: var(--muted); min-width: 92px; }
+  input, select, textarea { background: #0f172a; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font: inherit; }
+  input[type=text], input[type=url], select { flex: 1 1 200px; }
+  input[type=number] { width: 90px; }
+  textarea { width: 100%; min-height: 150px; resize: vertical; }
+  .btn { padding: 9px 16px; border: 0; border-radius: 8px; font-weight: 600; cursor: pointer; }
+  .btn-primary { background: var(--accent); color: #0f172a; }
+  .btn-sec { background: #334155; color: var(--text); }
+  .btn-sm { padding: 5px 10px; font-size: 0.8rem; border-radius: 6px; border: 1px solid var(--border); background: #0f172a; color: var(--text); text-decoration: none; cursor: pointer; }
+  .btn-sm.ok { border-color: var(--ok); color: #86efac; }
+  .btn-sm.err { border-color: var(--err); color: #fca5a5; }
+  .msg { margin-top: 10px; font-size: 0.88rem; }
+  .msg.ok { color: #86efac; }
+  .msg.err { color: #fca5a5; }
+  .job { border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 10px; background: #0f172a; }
+  .job-top { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .job-meta { font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
+  .st { font-size: 0.72rem; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; font-weight: 700; }
+  .st.done { background: #14532d; color: #86efac; }
+  .st.error { background: #7f1d1d; color: #fca5a5; }
+  .st.dispatched, .st.queued { background: #78350f; color: #fde68a; }
+  audio { width: 100%; margin-top: 8px; height: 36px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>novel2tts — GitHub Actions Hindi TTS Studio</h1>
+  <div class="sub">Render Free (lightweight UI) &rarr; GitHub Actions (4 vCPU, 16 GB RAM unlimited public runner) &rarr; Backblaze B2</div>
+
+  <div class="badges">
+    <span class="badge {{ 'ok' if b2_ok else 'err' }}">Backblaze B2: {{ 'Connected' if b2_ok else 'Missing' }}</span>
+    <span class="badge {{ 'ok' if gh_ok else 'err' }}">GitHub Actions: {{ 'Ready' if gh_ok else 'Missing' }}</span>
+    {% if repo_url %}<a class="badge" style="color:var(--accent);text-decoration:none;" href="{{ repo_url }}/actions" target="_blank">Open Actions Logs &nearr;</a>{% endif %}
+  </div>
+
+  <div class="card">
+    <div class="tabs">
+      <button class="tab active" onclick="switchMode('text', this)">Paste Text</button>
+      <button class="tab" onclick="switchMode('upload', this)">Upload .txt</button>
+      <button class="tab" onclick="switchMode('url', this)">Novel URL</button>
+    </div>
+
+    <div class="row">
+      <label for="title">Job Name</label>
+      <input id="title" type="text" placeholder="Optional label (e.g. chapter_1)">
+    </div>
+
+    <div id="paneText">
+      <textarea id="rawText" placeholder="Paste English, Chinese, or Hindi text here..."></textarea>
+    </div>
+
+    <div id="paneUpload" style="display:none;">
+      <input id="txtFiles" type="file" accept=".txt" multiple>
+    </div>
+
+    <div id="paneUrl" style="display:none;">
+      <div class="row">
+        <label for="novelUrl">Novel URL</label>
+        <input id="novelUrl" type="url" placeholder="https://wtr-lab.com/... or https://freewebnovel.com/... or https://novellunar.com/...">
+      </div>
+      <div class="row">
+        <label>Chapters</label>
+        <input id="chFrom" type="number" min="1" value="1">
+        <span style="color:var(--muted);">to</span>
+        <input id="chTo" type="number" min="1" value="1">
+        <select id="wtrSvc" style="max-width:160px;">
+          <option value="webplus">WTR: webplus</option>
+          <option value="web">WTR: web</option>
+          <option value="ai">WTR: ai</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:12px;">
+      <label for="translate">Translate</label>
+      <select id="translate">
+        <option value="auto" selected>Auto translate to Hindi (Chrome PA)</option>
+        <option value="none">None (Already Hindi)</option>
+      </select>
+    </div>
+
+    <div class="row">
+      <label for="ttsEngine">TTS Engine</label>
+      <select id="ttsEngine" onchange="fillVoices()">
+        <option value="indic_tiny" selected>Indic Tiny TTS Hindi (ONNX — Best CPU)</option>
+        <option value="piper">Piper TTS Hindi (Fastest CPU)</option>
+        <option value="edge">Edge Neural (Madhur / Swara &rarr; Google fallback)</option>
+        <option value="google">Google Translate TTS</option>
+        <option value="espeak">eSpeak-NG Klatt (Offline Machine)</option>
+      </select>
+      <label for="ttsVoice" style="min-width:52px;">Voice</label>
+      <select id="ttsVoice" style="max-width:180px;"></select>
+    </div>
+
+    <div class="row" style="margin-top:14px;">
+      <button class="btn btn-primary" onclick="submitJob(false)">Dispatch Audio Job (GitHub Actions)</button>
+      <button class="btn btn-sec" onclick="submitJob(true)">Text Only</button>
+    </div>
+    <div id="formMsg" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between;">
+      <strong>Jobs (Synced with Backblaze B2)</strong>
+      <button class="btn-sm" onclick="loadJobs()">&#8635; Refresh</button>
+    </div>
+    <div id="jobsList" style="margin-top:10px;color:var(--muted);">Loading...</div>
+  </div>
+</div>
+
+<script>
+const ENGINES = {{ engines | tojson }};
+let mode = 'text';
+
+function $(id) { return document.getElementById(id); }
+
+function fillVoices() {
+  const eng = $('ttsEngine').value;
+  const sel = $('ttsVoice');
+  sel.innerHTML = '';
+  (ENGINES[eng] || []).forEach(v => {
+    const o = document.createElement('option');
+    o.value = v; o.textContent = v;
+    sel.appendChild(o);
+  });
+}
+
+function switchMode(m, btn) {
+  mode = m;
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  $('paneText').style.display = m === 'text' ? 'block' : 'none';
+  $('paneUpload').style.display = m === 'upload' ? 'block' : 'none';
+  $('paneUrl').style.display = m === 'url' ? 'block' : 'none';
+}
+
+function showMsg(txt, ok) {
+  const el = $('formMsg');
+  el.textContent = txt;
+  el.className = 'msg ' + (ok ? 'ok' : 'err');
+}
+
+async function submitJob(textOnly) {
+  showMsg('Dispatching to GitHub Actions...', true);
+  try {
+    let resp;
+    if (mode === 'upload') {
+      const fd = new FormData();
+      const files = $('txtFiles').files;
+      if (!files.length) return showMsg('Select at least one .txt file.', false);
+      for (const f of files) fd.append('files', f);
+      fd.append('title', $('title').value);
+      fd.append('translate', $('translate').value);
+      fd.append('tts_engine', $('ttsEngine').value);
+      fd.append('tts_voice', $('ttsVoice').value);
+      fd.append('text_only', textOnly ? '1' : '0');
+      resp = await fetch('/api/jobs', { method: 'POST', body: fd });
+    } else {
+      const body = {
+        title: $('title').value,
+        translate: $('translate').value,
+        tts_engine: $('ttsEngine').value,
+        tts_voice: $('ttsVoice').value,
+        text_only: textOnly,
+      };
+      if (mode === 'text') body.text = $('rawText').value;
+      else {
+        body.novel_url = $('novelUrl').value;
+        body.ch_from = $('chFrom').value;
+        body.ch_to = $('chTo').value;
+        body.wtr_service = $('wtrSvc').value;
+      }
+      resp = await fetch('/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    }
+    const data = await resp.json();
+    if (!resp.ok) return showMsg(data.message || 'Failed to dispatch job.', false);
+    showMsg('Dispatched job ' + data.job.job_id + ' to GitHub Actions! It will auto-appear below once finished.', true);
+    loadJobs();
+  } catch (e) {
+    showMsg('Error: ' + e.message, false);
+  }
+}
+
+function fmtBytes(b) {
+  if (!b) return '';
+  return b > 1048576 ? (b / 1048576).toFixed(2) + ' MB' : (b / 1024).toFixed(1) + ' KB';
+}
+
+async function deleteJob(id) {
+  if (!confirm('Delete job ' + id + ' and its B2 files?')) return;
+  await fetch('/api/jobs/' + encodeURIComponent(id) + '/delete', { method: 'POST' });
+  loadJobs();
+}
+
+async function loadJobs() {
+  const el = $('jobsList');
+  try {
+    const r = await fetch('/api/jobs');
+    const data = await r.json();
+    const jobs = data.jobs || [];
+    if (!jobs.length) { el.innerHTML = '<span style="color:var(--muted);">No jobs yet.</span>'; return; }
+    el.innerHTML = jobs.map(j => {
+      const links = [];
+      if (j.has_audio) links.push(`<a class="btn-sm ok" href="${j.download_audio_url}">Download MP3</a>`);
+      if (j.has_text) links.push(`<a class="btn-sm" href="${j.text_url}" target="_blank">View Hindi</a>`);
+      if (j.has_text) links.push(`<a class="btn-sm" href="${j.download_text_url}">Download TXT</a>`);
+      if (j.github_runs_url) links.push(`<a class="btn-sm" href="${j.github_runs_url}" target="_blank">Actions</a>`);
+      links.push(`<button class="btn-sm err" onclick="deleteJob('${j.job_id}')">Delete</button>`);
+      const audioHtml = j.has_audio ? `<audio controls preload="none" src="${j.audio_url}"></audio>` : '';
+      const errHtml = j.error ? `<div class="msg err">${j.error}</div>` : '';
+      const info = [
+        `${j.tts_engine}:${j.tts_voice}`,
+        j.text_chars ? `${j.text_chars.toLocaleString()} chars` : '',
+        j.audio_bytes ? fmtBytes(j.audio_bytes) : '',
+        j.elapsed_seconds ? `${j.elapsed_seconds}s` : '',
+      ].filter(Boolean).join(' • ');
+      return `<div class="job">
+        <div class="job-top">
+          <div><strong>${j.title}</strong> <span class="st ${j.status}">${j.status}</span></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">${links.join('')}</div>
+        </div>
+        <div class="job-meta">ID: ${j.job_id} • ${info}</div>
+        ${errHtml}${audioHtml}
+      </div>`;
+    }).join('');
+  } catch (e) {
+    el.textContent = 'Failed loading jobs: ' + e.message;
+  }
+}
+
+fillVoices();
+loadJobs();
+setInterval(() => { if (!document.hidden) loadJobs(); }, 6000);
+</script>
+</body>
+</html>

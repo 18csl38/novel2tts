@@ -61,9 +61,9 @@
 
   <div class="card">
     <div class="tabs">
-      <button class="tab active" onclick="switchMode('text', this)">Paste Text</button>
+      <button class="tab active" onclick="switchMode('url', this)">Novel URL</button>
+      <button class="tab" onclick="switchMode('text', this)">Paste Text</button>
       <button class="tab" onclick="switchMode('upload', this)">Upload .txt</button>
-      <button class="tab" onclick="switchMode('url', this)">Novel URL</button>
     </div>
 
     <div class="row">
@@ -71,15 +71,7 @@
       <input id="title" type="text" placeholder="Optional label (e.g. chapter_1)">
     </div>
 
-    <div id="paneText">
-      <textarea id="rawText" placeholder="Paste English, Chinese, or Hindi text here..."></textarea>
-    </div>
-
-    <div id="paneUpload" style="display:none;">
-      <input id="txtFiles" type="file" accept=".txt" multiple>
-    </div>
-
-    <div id="paneUrl" style="display:none;">
+    <div id="paneUrl">
       <div class="row">
         <label for="novelUrl">Novel URL</label>
         <input id="novelUrl" type="url" placeholder="https://wtr-lab.com/... or https://freewebnovel.com/... or https://novellunar.com/...">
@@ -95,6 +87,14 @@
           <option value="ai">WTR: ai</option>
         </select>
       </div>
+    </div>
+
+    <div id="paneText" style="display:none;">
+      <textarea id="rawText" placeholder="Paste English, Chinese, or Hindi text here..."></textarea>
+    </div>
+
+    <div id="paneUpload" style="display:none;">
+      <input id="txtFiles" type="file" accept=".txt" multiple>
     </div>
 
     <div class="row" style="margin-top:12px;">
@@ -136,7 +136,7 @@
 
 <script>
 const ENGINES = {{ engines | tojson }};
-let mode = 'text';
+let mode = 'url';
 
 function $(id) { return document.getElementById(id); }
 
